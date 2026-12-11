@@ -70,15 +70,57 @@ function resolveRecipeReferences(actions){const warnings=[],pending=actions.filt
 function toast(s){const holder=$('#toast-area');if(!holder)return;const e=document.createElement('div');e.className='toast';e.textContent=s;holder.append(e);setTimeout(()=>e.remove(),4400);}
 function saveDemo(){localStorage.setItem('fitpulse_demo_v1',JSON.stringify({data:state.data,settings:state.settings}));}
 function loadDemo(){try{const stored=JSON.parse(localStorage.getItem('fitpulse_demo_v1')||'{}');state.data={...DATA_EMPTY(),...stored.data};state.settings={...SETTINGS_DEFAULT,...stored.settings};if(stored.settings?.weekly_yoga_goal===undefined && state.settings.weekly_gym_goal===3)state.settings.weekly_gym_goal=4;}catch{state.data=DATA_EMPTY();}}
-async function start(){
- if(hasCloud){try{const mod=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');state.sb=mod.createClient(cfg.supabaseUrl,cfg.supabasePublishableKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});const {data:{session}}=await state.sb.auth.getSession();state.user=session?.user||null;state.cloud=true;
- state.sb.auth.onAuthStateChange((event,session)=>{const id=session?.user?.id||null;if(id!==state.user?.id){state.user=session?.user||null;if(state.user){loadCloud().then(render).catch(e=>toast(e.message));}else{state.data=DATA_EMPTY();state.settings={...SETTINGS_DEFAULT};render();}}});
- if(state.user)await loadCloud();
- }catch(e){console.error('Supabase init failed',e);state.cloud=true;state.user=null;state.initError='Connection problem. Check the Supabase URL, public key, and your internet access.';}}
- else loadDemo();
- render();
- if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+// Startup recovery: network/CDN failures should never leave the user on a permanent splash screen.
+function withStartupTimeout(promise, milliseconds, label){
+ let timer;
+ return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${label} timed out`)),milliseconds);})]).finally(()=>clearTimeout(timer));
 }
+async function importSupabaseClient(){
+ const sources=['https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm','https://esm.sh/@supabase/supabase-js@2?bundle'];
+ const problems=[];
+ for(const url of sources){
+  try{const mod=await withStartupTimeout(import(url),10000,'Supabase library download');if(typeof mod.createClient==='function')return mod;problems.push('Invalid module from '+new URL(url).hostname);}
+  catch(err){problems.push(`${new URL(url).hostname}: ${err.message}`);}
+ }
+ throw Error('Unable to load the Supabase library. '+problems.join(' | '));
+}
+function showStartupProblem(error){
+ console.error('FitPulse startup failure',error);
+ const root=document.getElementById('app');if(!root)return;
+ const msg=String(error?.message||'A startup problem occurred.');
+ root.innerHTML=`<main class="loading-page" style="padding:26px;text-align:center;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:16px;min-height:100vh">
+  <div style="font-size:30px;font-weight:800">FitPulse</div>
+  <h1 style="margin:0;font-size:25px">FitPulse couldn't finish loading</h1>
+  <p style="max-width:520px;color:#b9cbe4">Your records remain in Supabase. Please check your internet connection and retry. If this keeps happening, use the error text below to report the problem.</p>
+  <button id="fitpulse-start-retry" style="padding:14px 28px;border:0;border-radius:20px;background:#d1f7e7;color:#112943;font-weight:800">Reload FitPulse</button>
+  <p style="max-width:650px;overflow-wrap:anywhere;color:#96adca;font-size:12px">${escapeHtml(msg)}</p>
+ </main>`;
+ document.getElementById('fitpulse-start-retry')?.addEventListener('click',()=>location.reload());
+}
+async function start(){
+ try {
+  if(hasCloud){
+   const mod=await importSupabaseClient();
+   state.sb=mod.createClient(cfg.supabaseUrl,cfg.supabasePublishableKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+   const sessionResponse=await withStartupTimeout(state.sb.auth.getSession(),12000,'Authentication check');
+   const session=sessionResponse?.data?.session;
+   state.user=session?.user||null;
+   state.cloud=true;
+   state.sb.auth.onAuthStateChange((event,nextSession)=>{
+    const id=nextSession?.user?.id||null;
+    if(id!==state.user?.id){
+     state.user=nextSession?.user||null;
+     if(state.user){loadCloud().then(render).catch(showStartupProblem);}
+     else{state.data=DATA_EMPTY();state.settings={...SETTINGS_DEFAULT};render();}
+    }
+   });
+   if(state.user)await withStartupTimeout(loadCloud(),22000,'Loading your saved records');
+  }else loadDemo();
+  render();
+  if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('PWA offline mode unavailable',e));
+ }catch(error){showStartupProblem(error);}
+}
+
 async function loadCloud(){if(!state.sb||!state.user)return;const newData=DATA_EMPTY();for(const [key,table] of Object.entries(TABLES)){const {data,error}=await state.sb.from(table).select('*').order('created_at',{ascending:false}).limit(2000);if(error)throw new Error(`Unable to load ${key}: ${error.message}`);newData[key]=data||[];}const {data:s,error:se}=await state.sb.from('user_settings').select('*').eq('user_id',state.user.id).maybeSingle();if(se)throw new Error(`Unable to load settings: ${se.message}`);state.data=newData;state.settings={...SETTINGS_DEFAULT,...s};}
 async function saveRecord(kind,values){if(!TABLES[kind])throw Error('Unknown record type');if(kind==='weights'){const existing=state.data.weights.find(x=>x.entry_date===values.entry_date);if(existing){if(state.cloud){const {error}=await state.sb.from('weight_entries').update({kg:values.kg}).eq('id',existing.id);if(error)throw Error(error.message);}existing.kg=values.kg;if(!state.cloud)saveDemo();return existing;}}const r={...values,id:uuid(),created_at:new Date().toISOString()};if(state.cloud){if(!state.user)throw Error('Sign in first.');r.user_id=state.user.id;const {error}=await state.sb.from(TABLES[kind]).insert(r);if(error)throw new Error(error.message);}state.data[kind].unshift(r);if(!state.cloud)saveDemo();return r;}
 async function saveRecipe(values){const old=findSavedRecipe(values.name);const record={...values,id:old?.id||uuid(),version:old?(num(old.version)||1)+1:1,created_at:old?.created_at||new Date().toISOString(),updated_at:new Date().toISOString()};if(state.cloud){if(!state.user)throw Error('Sign in first.');record.user_id=state.user.id;const query=old?state.sb.from('saved_recipes').update(record).eq('id',record.id):state.sb.from('saved_recipes').insert(record);const {error}=await query;if(error)throw Error(error.message);}if(old)state.data.recipes=state.data.recipes.filter(r=>r.id!==old.id);state.data.recipes.unshift(record);if(!state.cloud)saveDemo();return record;}

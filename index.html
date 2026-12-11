@@ -42,5 +42,20 @@
 </defs></svg>
 <div id="app"><div class="loading-page"><span class="loading-mark">F<span>i</span>tPulse</span><div class="loading-bar"></div></div></div>
 <div id="toast-area" aria-live="polite"></div>
-<script src="./config.js"></script><script type="module" src="./app.js"></script>
+<script>
+// Independent startup watchdog works even if app.js cannot load.
+window.setTimeout(()=>{
+ const root=document.getElementById('app');
+ if(!root?.querySelector('.loading-page .loading-mark'))return;
+ root.innerHTML=`<main class="loading-page" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px"><h1>FitPulse could not start</h1><p style="color:#b7c9e5;max-width:470px">The app script did not finish loading. Please try reloading or clearing only FitPulse's offline cache.</p><button id="fp-reload" style="border:0;border-radius:20px;padding:14px 24px;background:#ccf8e6;color:#102840;font-weight:700">Reload</button><button id="fp-offline-reset" style="border:1px solid #8aa0b9;color:white;background:transparent;border-radius:20px;padding:10px 20px">Reset offline cache</button></main>`;
+ document.getElementById('fp-reload').onclick=()=>location.reload();
+ document.getElementById('fp-offline-reset').onclick=async()=>{
+  try{
+   if('serviceWorker' in navigator){for(const reg of await navigator.serviceWorker.getRegistrations())if(reg.scope.startsWith(location.origin+'/fitpulse-ronit/'))await reg.unregister();}
+   if('caches' in window){for(const key of await caches.keys())if(key.startsWith('fitpulse-'))await caches.delete(key);}
+  }finally{location.reload();}
+ };
+},18000);
+</script>
+<script src="./config.js?v=20261211b"></script><script type="module" src="./app.js?v=20261211b"></script>
 </body></html>
