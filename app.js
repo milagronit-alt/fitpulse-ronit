@@ -10,7 +10,7 @@ const uuid = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `id-${
 const TABLES={weights:'weight_entries',meals:'meal_entries',gym:'gym_entries',yoga:'yoga_entries',mma:'mma_techniques',practices:'mma_practice_entries',recipes:'saved_recipes'};
 const DATA_EMPTY=()=>({weights:[],meals:[],gym:[],yoga:[],mma:[],practices:[],recipes:[]});
 const SETTINGS_DEFAULT={display_name:'',goal_weight:null,goal_calories:null,goal_protein:null,weekly_gym_goal:4,weekly_yoga_goal:6,weekly_mma_goal:2};
-const state={page:'today',modal:null,formKind:null,filter:'all',mmaSearch:'',mmaCategory:'all',data:DATA_EMPTY(),settings:{...SETTINGS_DEFAULT},sb:null,user:null,cloud:false,voiceStatus:'idle',voicePreview:null,voiceMessage:'',speechRecognition:null,voiceInput:'',startedAt:0,cancelVoice:false,voiceFollowup:null,voiceLanguage:'en-IN',voiceStopRequested:false,voiceBase:'',voiceRestartCount:0,voiceCaptureMode:'gemini',mediaRecorder:null,mediaStream:null,recordedChunks:[],mediaStartedAt:0,recordingTimer:null,recordingTimeout:null,pendingAudioBlob:null,nutritionReview:null};
+const state={page:'today',modal:null,formKind:null,filter:'all',mmaSearch:'',mmaCategory:'all',data:DATA_EMPTY(),settings:{...SETTINGS_DEFAULT},sb:null,user:null,cloud:false,voiceStatus:'idle',voicePreview:null,voiceMessage:'',speechRecognition:null,voiceInput:'',startedAt:0,cancelVoice:false,voiceFollowup:null,voiceLanguage:'en-IN',voiceStopRequested:false,voiceBase:'',voiceRestartCount:0,voiceCaptureMode:'gemini',mediaRecorder:null,mediaStream:null,recordedChunks:[],mediaStartedAt:0,recordingTimer:null,recordingTimeout:null,pendingAudioBlob:null,pendingAudioUrl:null,recordingFinalized:false,recordingStopRequested:false,recordingFinalizeTimer:null,nutritionReview:null};
 const cfg=window.FITPULSE_CONFIG||{};
 const hasCloud=Boolean(cfg.supabaseUrl && cfg.supabasePublishableKey);
 const dailyCals=(date)=>state.data.meals.filter(x=>x.entry_date===date).reduce((s,x)=>s+(x.items||[]).reduce((a,i)=>a+num(i.calories),0),0);
@@ -171,15 +171,15 @@ if(k==='yoga'){title='Log yoga';desc='One yoga session counts towards your six-d
  if(k==='training'){title='Log gym sets';desc='Record one exercise at a time. Best reps at a weight are calculated automatically.';inputs=`${date}<div class="form-field"><label>Exercise</label><input class="field" name="exercise" required placeholder="e.g. Bench press"></div><div class="form-field"><label>Sets (kg × reps)</label><input class="field" name="sets" required placeholder="e.g. 50x10, 55x8, 60x6"></div><div class="form-field"><label>Notes</label><textarea class="field" name="notes" rows="2" placeholder="Optional"></textarea></div>`;}
 if(k==='mma'){title='Save an MMA technique';desc='Turn scattered saved videos into a focused practice notebook.';inputs=`<div class="form-field"><label>Technique or combination</label><input class="field" name="title" required placeholder="e.g. Jab → Cross → Low kick"></div><div class="field-group"><div class="form-field"><label>Category</label><select class="field" name="category"><option>Striking</option><option>Wrestling</option><option>BJJ</option><option>Defence</option><option>Footwork</option><option>Other</option></select></div><div class="form-field"><label>Status</label><select class="field" name="status"><option>Saved</option><option>Practising</option><option>Improving</option><option>Confident</option></select></div></div><div class="form-field"><label>Video URL (optional)</label><input class="field" type="url" name="video_url" placeholder="https://..."></div><div class="form-field"><label>Notes / coaching cue</label><textarea class="field" name="notes" rows="3" placeholder="e.g. Keep hands up after low kick"></textarea></div>`;}
 return `<div class="modal-head"><div><h2 class="modal-title">${title}</h2><p class="modal-sub">${desc}</p></div>${close}</div><form id="manual-form" data-kind="${k}" class="form-stack">${inputs}<button class="btn primary block" type="submit">${ico('check','sm')} Save entry</button><button class="btn block" type="button" data-action="voice">${ico('mic','sm')} Use voice instead</button></form>`;}
-function voiceHtml(){const isRec=state.voiceStatus==='recording',isProc=['processing','transcribing'].includes(state.voiceStatus),hasPreview=state.voiceStatus==='review';const unavailable=!state.cloud;const supported=Boolean(window.SpeechRecognition||window.webkitSpeechRecognition);let body=`<div class="modal-head"><div><h2 class="modal-title">Talk to FitPulse</h2><p class="modal-sub">Food · Weight · Gym · Yoga · MMA</p></div><button class="round-btn" data-action="close">${ico('x','sm')}</button></div>`;
+function voiceHtml(){const isRec=state.voiceStatus==='recording',isProc=['processing','transcribing','finishing'].includes(state.voiceStatus),hasPreview=state.voiceStatus==='review';const unavailable=!state.cloud;const supported=Boolean(window.SpeechRecognition||window.webkitSpeechRecognition);let body=`<div class="modal-head"><div><h2 class="modal-title">Talk to FitPulse</h2><p class="modal-sub">Food · Weight · Gym · Yoga · MMA</p></div><button class="round-btn" data-action="close">${ico('x','sm')}</button></div>`;
 if(unavailable){body+=`<div class="banner">Sign in to your Supabase account to use free Gemini interpretation. Manual entries still work offline.</div><button class="btn block" data-action="close">Back to tracker</button>`;return body;}
 if(!hasPreview){
  const audioOK=Boolean(navigator.mediaDevices?.getUserMedia&&window.MediaRecorder);
  const captionsOK=Boolean(window.SpeechRecognition||window.webkitSpeechRecognition);
  const useAudio=state.voiceCaptureMode==='gemini';
  const supported=useAudio?audioOK:captionsOK;
- const statusText=state.voiceStatus==='transcribing'?'Transcribing complete recording with Gemini…':isProc?'Gemini is interpreting…':isRec?(useAudio?'Recording the FULL note. Pauses are okay. Tap Stop when finished.':'Browser captions are listening. Chrome may stop after pauses.'):(supported?(useAudio?'Tap to record; speak naturally, pause as needed; tap Stop':'Tap to speak; Chrome may stop early'):'This recording mode is unavailable in your browser');
- body+=`<div class="form-field"><label for="voice-capture-mode">How to capture your voice</label><select class="field" id="voice-capture-mode" ${isRec||isProc?'disabled':''}><option value="gemini" ${useAudio?'selected':''}>Full voice note · Gemini transcription (recommended)</option><option value="browser" ${!useAudio?'selected':''}>Browser live captions · less reliable</option></select></div>${!useAudio?`<div class="form-field"><label for="voice-language">Recognition language</label><select class="field" id="voice-language" ${isRec||isProc?'disabled':''}><option value="en-IN" ${state.voiceLanguage==='en-IN'?'selected':''}>English (India) / Hinglish</option><option value="hi-IN" ${state.voiceLanguage==='hi-IN'?'selected':''}>Hindi (India)</option></select></div>`:''}<button class="voice-button ${isRec?'recording':''}" data-action="${isRec?'stop-voice':'start-voice'}" ${isProc||!supported?'disabled':''}>${ico(isRec?'stop':'mic')}</button><div class="voice-time">${escapeHtml(statusText)}${isRec&&useAudio?' <span id="voice-elapsed" aria-live="off">00:00</span>':''}</div><p class="voice-quote">“300 grams crispy chicken from a restaurant, and my usual egg bhurji.”</p><p class="tiny" style="text-align:center;margin-bottom:12px">${useAudio?'Your complete audio note is sent to Gemini only when you press Stop, then transcribed. FitPulse does not keep the recording. Google’s free tier may use submitted data to improve its products.':'Browser recognition can stop on silence or lose words. Only the resulting text goes to Gemini.'}</p><div class="form-field"><label for="voice-text-input">${useAudio?'Transcribed note — review / correct before Gemini interprets':'Live transcription — review / correct before Gemini'}</label><textarea id="voice-text-input" class="field" rows="4" placeholder="Your voice note appears here after you press Stop. You can also type…" ${isProc?'readonly':''}>${escapeHtml(state.voiceInput||'')}</textarea></div><button class="btn primary block" data-action="interpret-text" ${isProc||isRec?'disabled':''}>${ico('spark','sm')} Interpret reviewed text</button>${state.pendingAudioBlob&&!isRec&&!isProc?`<button class="btn block" data-action="retry-transcription" style="margin-top:12px">Retry transcription of saved note</button>`:''}${state.voiceMessage?`<div class="banner" style="margin-top:15px">${escapeHtml(state.voiceMessage)}</div>`:''}`;
+ const statusText=state.voiceStatus==='finishing'?'Finishing audio note… (the app will recover if this stalls)':state.voiceStatus==='transcribing'?'Transcribing complete recording with Gemini…':isProc?'Gemini is interpreting…':isRec?(useAudio?'Recording the FULL note. Pauses are okay. Tap Stop when finished.':'Browser captions are listening. Chrome may stop after pauses.'):(supported?(useAudio?'Tap to record; speak naturally, pause as needed; tap Stop':'Tap to speak; Chrome may stop early'):'This recording mode is unavailable in your browser');
+ body+=`<div class="form-field"><label for="voice-capture-mode">How to capture your voice</label><select class="field" id="voice-capture-mode" ${isRec||isProc?'disabled':''}><option value="gemini" ${useAudio?'selected':''}>Full voice note · Gemini transcription (recommended)</option><option value="browser" ${!useAudio?'selected':''}>Browser live captions · less reliable</option></select></div>${!useAudio?`<div class="form-field"><label for="voice-language">Recognition language</label><select class="field" id="voice-language" ${isRec||isProc?'disabled':''}><option value="en-IN" ${state.voiceLanguage==='en-IN'?'selected':''}>English (India) / Hinglish</option><option value="hi-IN" ${state.voiceLanguage==='hi-IN'?'selected':''}>Hindi (India)</option></select></div>`:''}<button class="voice-button ${isRec?'recording':''}" data-action="${isRec?'stop-voice':'start-voice'}" ${isProc||!supported?'disabled':''}>${ico(isRec?'stop':'mic')}</button><div class="voice-time">${escapeHtml(statusText)}${isRec&&useAudio?' <span id="voice-elapsed" aria-live="off">00:00</span>':''}</div><p class="voice-quote">“300 grams crispy chicken from a restaurant, and my usual egg bhurji.”</p><p class="tiny" style="text-align:center;margin-bottom:12px">${useAudio?'Your complete audio note is sent to Gemini only when you press Stop, then transcribed. FitPulse does not keep the recording. Google’s free tier may use submitted data to improve its products.':'Browser recognition can stop on silence or lose words. Only the resulting text goes to Gemini.'}</p><div class="form-field"><label for="voice-text-input">${useAudio?'Transcribed note — review / correct before Gemini interprets':'Live transcription — review / correct before Gemini'}</label><textarea id="voice-text-input" class="field" rows="4" placeholder="After you stop, play and transcribe your recording. You can also type…" ${isProc?'readonly':''}>${escapeHtml(state.voiceInput||'')}</textarea></div><button class="btn primary block" data-action="interpret-text" ${isProc||isRec?'disabled':''}>${ico('spark','sm')} Interpret reviewed text</button>${state.pendingAudioBlob&&!isRec&&!isProc?`<div style="margin-top:14px"><div class="tiny" style="margin-bottom:8px">Saved voice note — playback (temporary, only in this screen)</div>${state.pendingAudioUrl?`<audio controls preload="metadata" src="${escapeHtml(state.pendingAudioUrl)}" style="width:100%"></audio>`:''}<button class="btn primary block" data-action="retry-transcription" style="margin-top:12px">${ico('spark','sm')} Transcribe recording with Gemini</button></div>`:''}${state.voiceMessage?`<div class="banner" style="margin-top:15px">${escapeHtml(state.voiceMessage)}</div>`:''}`;
 }
 else{const p=state.voicePreview;body+=`<div class="pill green">${ico('spark','sm')} GEMINI INTERPRETED</div><p class="modal-sub" style="margin-top:10px"><strong>Understood:</strong> ${escapeHtml(p.transcript)}</p>${p.lookup?.attempted?`<div class="tiny nutrition-source">${p.lookup.web_verified?'Web sources found — nutritional values still require estimation unless official figures are available.':'No verified web source available; using typical recipe estimates.'}</div>${(p.lookup.sources||[]).slice(0,3).map(u=>`<a class="tiny link-btn" href="${escapeHtml(safeUrl(u))}" target="_blank" rel="noopener noreferrer">View lookup source</a>`).join('')}`:''}${p.warnings?.length?`<div class="banner nutrition-warning">${ico('shield','sm')} ${escapeHtml(p.warnings.join(' · '))}</div>`:''}${p.actions.map(previewAction).join('')}<div class="preview-actions">${p.unresolved?`<button class="btn" data-action="clarify-voice">${ico('mic','sm')} Clarify</button>`:`<button class="btn" data-action="retry-voice">${ico('mic','sm')} Retry</button>`}<button class="btn primary" data-action="save-voice" ${p.unresolved?'disabled title="Clarify the recipe portion and retry"':''}>${ico('check','sm')} ${p.needsAttention?'Confirm estimates & save':'Save'} ${p.actions.length} ${p.actions.length===1?'entry':'entries'}</button></div><p class="disclaimer" style="margin-top:12px">Please check amounts and portions. Nutrition estimates depend on ingredients, portions and cooking method. Restaurant names do not guarantee official nutrition data.</p>`;}
 return body;}
@@ -202,9 +202,15 @@ if(kind==='yoga'){payload={entry_date:f.get('entry_date'),style:String(f.get('st
  if(kind==='training'){const sets=String(f.get('sets')).split(/[,;]+/).map(x=>x.trim()).filter(Boolean).map(x=>{const m=x.match(/^(\d+(?:\.\d+)?)\s*(?:kg)?\s*(?:x|×|for)\s*(\d+)$/i);return m?{weight:num(m[1]),reps:num(m[2])}:null;});if(!sets.length||sets.some(x=>!x))throw Error('Use sets like 50x10, 55x8, 60x6.');payload={entry_date:f.get('entry_date'),exercise:String(f.get('exercise')).trim(),sets,notes:String(f.get('notes')||'')};}
 if(kind==='mma'){const url=String(f.get('video_url')||'').trim();if(url&&safeUrl(url)==='#')throw Error('Please enter a valid video URL.');payload={title:String(f.get('title')).trim(),category:String(f.get('category')),status:String(f.get('status')),video_url:url||null,notes:String(f.get('notes')||'')};}
 if(!payload)throw Error('Unknown entry.');await (kind==='recipe'?saveRecipe(payload):saveRecord(({weight:'weights',food:'meals',training:'gym',yoga:'yoga',mma:'mma'})[kind],payload));state.modal=null;render();toast('Entry saved.');}
+// Audio URLs exist only inside this open entry screen. They are not uploaded to storage.
+function clearPendingAudio(){
+ if(state.pendingAudioUrl){try{URL.revokeObjectURL(state.pendingAudioUrl);}catch{}}
+ state.pendingAudioUrl=null;state.pendingAudioBlob=null;
+}
 // Full-note recording does not rely on Chrome SpeechRecognition onend/silence events.
 function discardAudioRecording(){
- state.pendingAudioBlob=null;
+ clearPendingAudio();
+ clearTimeout(state.recordingFinalizeTimer);state.recordingFinalizeTimer=null;
  clearInterval(state.recordingTimer);clearTimeout(state.recordingTimeout);
  state.recordingTimer=null;state.recordingTimeout=null;
  try{if(state.mediaRecorder?.state==='recording')state.mediaRecorder.stop();}catch{}
@@ -226,7 +232,7 @@ async function transcribePendingAudio(){
   const words=String(data?.transcript||'').trim();
   if(!words)throw Error('No speech was detected. Try recording closer to the microphone.');
   state.voiceInput=[state.voiceInput.trim(),words].filter(Boolean).join(' ').trim();
-  state.pendingAudioBlob=null;state.voiceStatus='idle';
+  state.voiceStatus='idle';
   state.voiceMessage='Complete note transcribed. Review quantities, correct anything misheard, then tap Interpret.';
  }catch(err){
   console.error('Full-note transcription',err);
@@ -235,41 +241,92 @@ async function transcribePendingAudio(){
  }
  render();
 }
+// Called once for each recording, even if iOS delivers stop/data events in an unusual order.
+async function finalizeFullNote(recorder,stream,reason){
+ if(state.mediaRecorder!==recorder||state.recordingFinalized)return;
+ state.recordingFinalized=true;
+ clearTimeout(state.recordingFinalizeTimer);state.recordingFinalizeTimer=null;
+ clearInterval(state.recordingTimer);clearTimeout(state.recordingTimeout);
+ state.recordingTimer=null;state.recordingTimeout=null;
+ try{stream.getTracks().forEach(t=>t.stop());}catch{}
+ const canceled=state.cancelVoice||state.modal!=='voice';
+ const parts=state.recordedChunks.slice();
+ state.mediaRecorder=null;state.mediaStream=null;state.recordedChunks=[];
+ if(canceled){state.voiceStatus='idle';return;}
+ const mime=recorder.mimeType||parts[0]?.type||'audio/webm';
+ const blob=new Blob(parts,{type:mime});
+ state.voiceStatus='idle';
+ if(blob.size<200){
+  state.voiceMessage='The microphone stopped, but the browser supplied no usable audio. Please try again. If this repeats, use the text box while we troubleshoot your browser.';
+  render();return;
+ }
+ clearPendingAudio();
+ state.pendingAudioBlob=blob;
+ try{state.pendingAudioUrl=URL.createObjectURL(blob);}catch{}
+ const seconds=Math.max(1,Math.round((Date.now()-state.mediaStartedAt)/1000));
+ state.voiceMessage=`Recording captured (${seconds} sec, ${Math.max(1,Math.round(blob.size/1024))} KB). Play it back if you want, then press Transcribe recording. Nothing has been sent to Gemini yet.`;
+ render();
+}
 async function startFullNote(){
  if(!state.sb||!state.user){state.voiceMessage='Sign in to transcribe your voice note.';render();return;}
  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){state.voiceMessage='This browser does not support recording voice notes. Use browser captions or the text box.';render();return;}
  try{
   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   if(state.modal!=='voice'){stream.getTracks().forEach(t=>t.stop());return;}
-  const available=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
+  const available=['audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
   const options={audioBitsPerSecond:48000};if(available)options.mimeType=available;
   const recorder=new MediaRecorder(stream,options);
-  state.mediaRecorder=recorder;state.mediaStream=stream;state.recordedChunks=[];state.pendingAudioBlob=null;state.mediaStartedAt=Date.now();state.cancelVoice=false;
-  recorder.ondataavailable=e=>{if(e.data?.size)state.recordedChunks.push(e.data);};
-  recorder.onerror=e=>{state.voiceMessage='Microphone recording failed. '+(e.error?.message||'Try a different browser.');state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';render();};
-  recorder.onstop=async()=>{
-   clearInterval(state.recordingTimer);clearTimeout(state.recordingTimeout);
-   state.recordingTimer=null;state.recordingTimeout=null;
-   stream.getTracks().forEach(t=>t.stop());
-   const wasCanceled=state.cancelVoice;
-   const blob=new Blob(state.recordedChunks,{type:recorder.mimeType||'audio/webm'});
-   state.recordedChunks=[];state.mediaRecorder=null;state.mediaStream=null;
-   if(wasCanceled||state.modal!=='voice')return;
-   if(!blob.size){state.voiceStatus='idle';state.voiceMessage='No audio captured. Please retry.';render();return;}
-   state.pendingAudioBlob=blob;
-   await transcribePendingAudio();
+  state.mediaRecorder=recorder;state.mediaStream=stream;state.recordedChunks=[];
+  clearPendingAudio();state.mediaStartedAt=Date.now();state.cancelVoice=false;
+  state.recordingFinalized=false;state.recordingStopRequested=false;
+  recorder.ondataavailable=e=>{
+   if(e.data?.size)state.recordedChunks.push(e.data);
+   // iOS occasionally provides the final chunk but not a timely stop callback.
+   if(state.recordingStopRequested && recorder.state==='inactive' && !state.recordingFinalized){
+    setTimeout(()=>finalizeFullNote(recorder,stream,'final-data'),180);
+   }
   };
+  recorder.onerror=e=>{
+   if(state.mediaRecorder!==recorder)return;
+   state.voiceMessage='Microphone recording failed: '+(e.error?.message||'Unknown recorder error');
+   state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';render();
+  };
+  recorder.onstop=()=>finalizeFullNote(recorder,stream,'stop-event');
   recorder.start(1000);
-  state.voiceStatus='recording';state.voiceMessage='';render();
-  state.recordingTimer=setInterval(()=>{const el=document.getElementById('voice-elapsed');if(el){const secs=Math.floor((Date.now()-state.mediaStartedAt)/1000);el.textContent=`${String(Math.floor(secs/60)).padStart(2,'0')}:${String(secs%60).padStart(2,'0')}`;}},500);
-  // Maximum 5 minutes bounds browser memory and the Gemini inline-audio request size.
-  state.recordingTimeout=setTimeout(()=>{if(state.voiceStatus==='recording'&&state.mediaRecorder===recorder){state.voiceMessage='Five-minute recording limit reached. Transcribing the complete note.';stopFullNote();}},300000);
+  state.voiceStatus='recording';state.voiceMessage='Recording started. Tap Stop when finished.';render();
+  state.recordingTimer=setInterval(()=>{
+   const el=document.getElementById('voice-elapsed');if(el){const secs=Math.floor((Date.now()-state.mediaStartedAt)/1000);el.textContent=`${String(Math.floor(secs/60)).padStart(2,'0')}:${String(secs%60).padStart(2,'0')}`;}
+  },500);
+  state.recordingTimeout=setTimeout(()=>{if(state.voiceStatus==='recording'&&state.mediaRecorder===recorder)stopFullNote();},300000);
  }catch(err){state.voiceStatus='idle';state.voiceMessage='Microphone unavailable: '+(err.message||'Permission denied.');render();}
 }
 function stopFullNote(){
- const recorder=state.mediaRecorder;if(!recorder){state.voiceStatus='idle';state.voiceMessage='Recording not active.';render();return;}
- state.voiceStatus='transcribing';state.voiceMessage='Finishing the recording…';render();
- try{if(recorder.state==='recording')recorder.stop();}catch(err){state.voiceStatus='idle';state.voiceMessage='Unable to stop microphone: '+err.message;discardAudioRecording();render();}
+ const recorder=state.mediaRecorder;
+ if(!recorder){state.voiceStatus='idle';state.voiceMessage='The browser no longer has an active microphone recording. Start a new note.';render();return;}
+ if(state.recordingStopRequested)return;
+ state.recordingStopRequested=true;
+ state.voiceStatus='finishing';state.voiceMessage='Finishing your recording…';render();
+ // Hard recovery: never trap the user on Finishing if a browser omits onstop.
+ state.recordingFinalizeTimer=setTimeout(()=>{
+  if(state.mediaRecorder===recorder&&!state.recordingFinalized){
+   console.warn('Recording stop callback timed out; recovering captured audio.');
+   finalizeFullNote(recorder,state.mediaStream,'stop-timeout');
+  }
+ },4000);
+ try{
+  if(recorder.state==='recording'||recorder.state==='paused'){
+   if(recorder.state==='paused'){try{recorder.resume();}catch{}}
+   try{recorder.requestData();}catch{}
+   recorder.stop();
+  }else{
+   // Browser may have stopped recording independently; process existing chunks.
+   setTimeout(()=>finalizeFullNote(recorder,state.mediaStream,'already-inactive'),300);
+  }
+ }catch(err){
+  console.warn('stop() issue:',err);
+  // Preserve any chunks the browser already delivered.
+  setTimeout(()=>finalizeFullNote(recorder,state.mediaStream,'stop-exception'),350);
+ }
 }
 async function recordStart(resuming=false){
  if(state.voiceCaptureMode==='gemini')return startFullNote();
@@ -380,9 +437,9 @@ async function applyNutrition(){const review=state.nutritionReview;if(!review?.h
  if(!state.cloud)saveDemo();state.modal=null;state.nutritionReview=null;render();toast('Nutrition estimates updated.');
 }
 function exportData(){const content={exported_at:new Date().toISOString(),app:'FitPulse V1',settings:state.settings,...state.data};const blob=new Blob([JSON.stringify(content,null,2)],{type:'application/json'}),href=URL.createObjectURL(blob),a=document.createElement('a');a.href=href;a.download=`fitpulse-backup-${today()}.json`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(href),5000);toast('Your JSON backup was downloaded.');}
-async function handleAction(b){const action=b.dataset.action;if(action==='estimate-meal'){await estimateMissingMeal(b.dataset.id);return;}if(action==='apply-nutrition'){await applyNutrition();return;}if(action==='close'){state.pendingAudioBlob=null;if(state.mediaRecorder){state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';}if(state.voiceStatus==='recording'){state.voiceStopRequested=true;state.cancelVoice=true;state.speechRecognition?.abort();state.speechRecognition=null;state.voiceStatus='idle';}state.modal=null;state.voicePreview=null;state.voiceFollowup=null;render();return;}if(action==='choose'){state.modal='choose';render();return;}if(action==='add'){state.formKind=b.dataset.kind;state.modal='form';render();return;}if(action==='voice'){state.modal='voice';state.voiceStatus='idle';state.voicePreview=null;state.voiceFollowup=null;state.voiceMessage='';state.voiceInput='';state.pendingAudioBlob=null;render();return;}if(action==='filter'){state.filter=b.dataset.filter;render();return;}if(action==='retry-transcription'){await transcribePendingAudio();return;}if(action==='start-voice'){await recordStart();return;}if(action==='stop-voice'){recordStop();return;}if(action==='interpret-text'){const content=document.getElementById('voice-text-input')?.value||state.voiceInput;state.voiceInput=content;await processTranscript(content);return;}if(action==='retry-voice'){state.voicePreview=null;state.voiceFollowup=null;state.voiceStatus='idle';state.voiceInput='';render();return;}if(action==='clarify-voice'){const p=state.voicePreview;state.voiceFollowup={transcript:p?.transcript||'',actions:p?.rawActions||p?.actions||[],warnings:p?.warnings||[]};state.voicePreview=null;state.voiceStatus='idle';await recordStart();return;}if(action==='save-voice'){await saveVoice();return;}if(action==='delete'){if(!confirm('Delete this record permanently?'))return;await removeRecord(b.dataset.kind,b.dataset.id);return;}if(action==='next-status'){const technique=state.data.mma.find(x=>x.id===b.dataset.id);if(!technique)return;const stages=['Saved','Practising','Improving','Confident'];const next=stages[(Math.max(0,stages.indexOf(technique.status))+1)%stages.length];if(state.cloud){const {error}=await state.sb.from('mma_techniques').update({status:next}).eq('id',technique.id);if(error)throw Error(error.message);}technique.status=next;if(!state.cloud)saveDemo();render();toast('Technique moved to '+next);return;}if(action==='practice'){const technique=state.data.mma.find(x=>x.id===b.dataset.id);if(!technique)return;await saveRecord('practices',{entry_date:today(),technique_id:technique.id,notes:'Practice session logged'});render();toast(`Practice logged: ${technique.title}`);return;}if(action==='use-recipe'){const recipe=state.data.recipes.find(r=>r.id===b.dataset.id);if(!recipe)throw Error('Recipe not found.');const item=recipeItem(recipe,1);await saveRecord('meals',{entry_date:today(),meal_type:'Meal',items:[item],notes:'Logged from saved recipe'});render();toast(`One serving of ${recipe.name} logged. You can also specify a different portion by voice.`);return;}if(action==='export'){exportData();return;}if(action==='signout'){await state.sb.auth.signOut();toast('Signed out.');return;}}
-document.addEventListener('click',async e=>{const nav=e.target.closest('[data-page]');if(nav){state.page=nav.dataset.page;state.modal=null;render();window.scrollTo({top:0,behavior:'smooth'});return;}const action=e.target.closest('[data-action]');if(action){action.disabled=true;try{await handleAction(action);}catch(err){toast(err.message||'Something went wrong.');console.error(err);}finally{if(action.isConnected)action.disabled=false;}return;}if(e.target.id==='modal-shade'){if(state.mediaRecorder){state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';}state.modal=null;render();}});
+async function handleAction(b){const action=b.dataset.action;if(action==='estimate-meal'){await estimateMissingMeal(b.dataset.id);return;}if(action==='apply-nutrition'){await applyNutrition();return;}if(action==='close'){clearPendingAudio();if(state.mediaRecorder){state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';}if(state.voiceStatus==='recording'){state.voiceStopRequested=true;state.cancelVoice=true;state.speechRecognition?.abort();state.speechRecognition=null;state.voiceStatus='idle';}state.modal=null;state.voicePreview=null;state.voiceFollowup=null;render();return;}if(action==='choose'){state.modal='choose';render();return;}if(action==='add'){state.formKind=b.dataset.kind;state.modal='form';render();return;}if(action==='voice'){state.modal='voice';state.voiceStatus='idle';state.voicePreview=null;state.voiceFollowup=null;state.voiceMessage='';state.voiceInput='';clearPendingAudio();render();return;}if(action==='filter'){state.filter=b.dataset.filter;render();return;}if(action==='retry-transcription'){await transcribePendingAudio();return;}if(action==='start-voice'){await recordStart();return;}if(action==='stop-voice'){recordStop();return;}if(action==='interpret-text'){const content=document.getElementById('voice-text-input')?.value||state.voiceInput;state.voiceInput=content;await processTranscript(content);return;}if(action==='retry-voice'){state.voicePreview=null;state.voiceFollowup=null;state.voiceStatus='idle';state.voiceInput='';render();return;}if(action==='clarify-voice'){const p=state.voicePreview;state.voiceFollowup={transcript:p?.transcript||'',actions:p?.rawActions||p?.actions||[],warnings:p?.warnings||[]};state.voicePreview=null;state.voiceStatus='idle';await recordStart();return;}if(action==='save-voice'){await saveVoice();return;}if(action==='delete'){if(!confirm('Delete this record permanently?'))return;await removeRecord(b.dataset.kind,b.dataset.id);return;}if(action==='next-status'){const technique=state.data.mma.find(x=>x.id===b.dataset.id);if(!technique)return;const stages=['Saved','Practising','Improving','Confident'];const next=stages[(Math.max(0,stages.indexOf(technique.status))+1)%stages.length];if(state.cloud){const {error}=await state.sb.from('mma_techniques').update({status:next}).eq('id',technique.id);if(error)throw Error(error.message);}technique.status=next;if(!state.cloud)saveDemo();render();toast('Technique moved to '+next);return;}if(action==='practice'){const technique=state.data.mma.find(x=>x.id===b.dataset.id);if(!technique)return;await saveRecord('practices',{entry_date:today(),technique_id:technique.id,notes:'Practice session logged'});render();toast(`Practice logged: ${technique.title}`);return;}if(action==='use-recipe'){const recipe=state.data.recipes.find(r=>r.id===b.dataset.id);if(!recipe)throw Error('Recipe not found.');const item=recipeItem(recipe,1);await saveRecord('meals',{entry_date:today(),meal_type:'Meal',items:[item],notes:'Logged from saved recipe'});render();toast(`One serving of ${recipe.name} logged. You can also specify a different portion by voice.`);return;}if(action==='export'){exportData();return;}if(action==='signout'){await state.sb.auth.signOut();toast('Signed out.');return;}}
+document.addEventListener('click',async e=>{const nav=e.target.closest('[data-page]');if(nav){state.page=nav.dataset.page;state.modal=null;render();window.scrollTo({top:0,behavior:'smooth'});return;}const action=e.target.closest('[data-action]');if(action){action.disabled=true;try{await handleAction(action);}catch(err){toast(err.message||'Something went wrong.');console.error(err);}finally{if(action.isConnected)action.disabled=false;}return;}if(e.target.id==='modal-shade'){clearPendingAudio();if(state.mediaRecorder){state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';}state.modal=null;render();}});
 document.addEventListener('submit',async e=>{if(!['manual-form','settings-form','signin-form'].includes(e.target.id))return;e.preventDefault();const form=e.target,button=form.querySelector('button[type="submit"]');button.disabled=true;try{if(form.id==='manual-form')await manualSubmit(form);if(form.id==='settings-form'){const d=Object.fromEntries(new FormData(form));await saveSettings({display_name:String(d.display_name||''),goal_weight:d.goal_weight?num(d.goal_weight):null,goal_calories:d.goal_calories?num(d.goal_calories):null,goal_protein:d.goal_protein?num(d.goal_protein):null,weekly_gym_goal:num(d.weekly_gym_goal),weekly_yoga_goal:num(d.weekly_yoga_goal),weekly_mma_goal:num(d.weekly_mma_goal)});}if(form.id==='signin-form'){const email=String(new FormData(form).get('email')).trim();const {error}=await state.sb.auth.signInWithOtp({email,options:{emailRedirectTo:location.href.split('#')[0].split('?')[0]}});if(error)throw Error(error.message);toast('Check your email for the sign-in link.');}}catch(err){toast(err.message||'Unable to save.');console.error(err);}finally{if(button.isConnected)button.disabled=false;}});
 document.addEventListener('input',e=>{if(e.target.id==='voice-text-input')state.voiceInput=e.target.value;if(e.target.id==='voice-language')state.voiceLanguage=e.target.value;if(e.target.id==='voice-capture-mode'){state.voiceCaptureMode=e.target.value;state.voiceMessage='';render();}if(e.target.id==='mma-search'){state.mmaSearch=e.target.value;const holder=$('#mma-results');if(holder)holder.innerHTML=mmaResults();}if(e.target.id==='mma-category'){state.mmaCategory=e.target.value;const holder=$('#mma-results');if(holder)holder.innerHTML=mmaResults();}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.modal){if(state.mediaRecorder){state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';}state.modal=null;render();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.modal){clearPendingAudio();if(state.mediaRecorder){state.cancelVoice=true;discardAudioRecording();state.voiceStatus='idle';}state.modal=null;render();}});
 start();
