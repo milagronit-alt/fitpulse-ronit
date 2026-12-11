@@ -187,9 +187,9 @@ if(kind==='food'){
  }
 if(kind==='yoga'){payload={entry_date:f.get('entry_date'),style:String(f.get('style')||'Yoga').trim()||'Yoga',duration_minutes:f.get('duration_minutes')?num(f.get('duration_minutes')):null,notes:String(f.get('notes')||'')};}
  if(kind==='recipe'){
- const ingredients=String(f.get('ingredients')||'').split(/\n+/).map(r=>r.trim()).filter(Boolean),name=String(f.get('recipe_name')||'').trim(),servings=num(f.get('servings'))||1,yield=f.get('yield_grams')?num(f.get('yield_grams')):null;
+ const ingredients=String(f.get('ingredients')||'').split(/\n+/).map(r=>r.trim()).filter(Boolean),name=String(f.get('recipe_name')||'').trim(),servings=num(f.get('servings'))||1,cookedYield=f.get('yield_grams')?num(f.get('yield_grams')):null;
  if(!name||!ingredients.length||ingredients.some(r=>!/^.+?,\s*\d+(?:\.\d+)?(?:\s*g)?$/i.test(r)))throw Error('Use one ingredient per line, such as Onion, 60 and Egg, 100.');
- state.modal='voice';state.voiceInput=`Save a homemade recipe named ${name}. Entire batch makes ${servings} servings${yield?', cooked yield '+yield+' grams':''}. Ingredient weights in the ENTIRE recipe: ${ingredients.join('; ')}. Estimate all ingredients and show the calories before saving.`;
+ state.modal='voice';state.voiceInput=`Save a homemade recipe named ${name}. Entire batch makes ${servings} servings${cookedYield?', cooked yield '+cookedYield+' grams':''}. Ingredient weights in the ENTIRE recipe: ${ingredients.join('; ')}. Estimate all ingredients and show the calories before saving.`;
  await processTranscript(state.voiceInput);return;
  }
  if(kind==='training'){const sets=String(f.get('sets')).split(/[,;]+/).map(x=>x.trim()).filter(Boolean).map(x=>{const m=x.match(/^(\d+(?:\.\d+)?)\s*(?:kg)?\s*(?:x|×|for)\s*(\d+)$/i);return m?{weight:num(m[1]),reps:num(m[2])}:null;});if(!sets.length||sets.some(x=>!x))throw Error('Use sets like 50x10, 55x8, 60x6.');payload={entry_date:f.get('entry_date'),exercise:String(f.get('exercise')).trim(),sets,notes:String(f.get('notes')||'')};}
